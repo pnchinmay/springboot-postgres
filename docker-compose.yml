@@ -1,0 +1,53 @@
+services:
+# Top-level key listing every container ("service") this compose file manages.
+  postgres:
+# The service name. This also becomes the hostname other containers use to reach it on the internal Docker network compose creates automatically — this is why your app's DB_HOST=postgres works.    
+    image: postgres:17
+# Pulls the official Postgres image, major version 17, from Docker Hub instead of building one. No Dockerfile needed for this service.
+    container_name: postgres
+# Forces the container's actual name to be postgres rather than an auto-generated one like demo-postgres-1. Purely cosmetic for docker ps/logs — doesn't affect the internal hostname (compose already gives you that via the service name regardless of this line).
+    restart: unless-stopped
+# If the container crashes or the host reboots, Docker restarts it automatically — unless you explicitly stopped it yourself (docker compose stop). Good default for anything long-running.
+    environment:
+      POSTGRES_DB: ${DB_NAME}
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+# Environment variables passed into the Postgres container. These three are special — read by Postgres's own official entrypoint script on first startup only, to create the initial database, user, and password. ${DB_NAME} etc. are substituted from your .env file before the container ever starts.
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+# Mounts a named volume called pgdata at /var/lib/postgresql/data inside the container — that's where Postgres physically stores its data files. Without this, all data lives only in the container's writable layer and vanishes the moment the container is removed. With it, data persists across docker compose down (without -v), rebuilds, and even switching to a different container image version.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+# Defines how Docker checks if Postgres is actually ready to accept connections, not just "the process started." pg_isready is Postgres's own readiness-check utility. Docker runs this command every interval (5s), waits up to timeout (5s) for a response, and after retries (5) consecutive failures marks the container unhealthy. This status is what the app service's depends_on condition checks against.
+  app:
+# Your Spring Boot service.
+    build: .
+# Instead of image:, this tells compose to build an image using the Dockerfile in the current directory (.). Compose looks for a file literally named Dockerfile there by default.
+    container_name: demo-app
+# Same cosmetic naming as before, for your app container.
+    restart: unless-stopped
+# If the container crashes or the host reboots, Docker restarts it automatically — unless you explicitly stopped it yourself (docker compose stop). Good default for anything long-running.
+    depends_on:
+      postgres:
+        condition: service_healthy
+# Controls startup order: the app container won't be started until postgres's healthcheck reports healthy. Without this, compose would only guarantee the postgres container had started, not that Postgres was actually accepting connections yet — your app could try to connect during Postgres's own internal init and crash.
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME}
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD}
+      DDL_AUTO: ${DDL_AUTO}
+      SHOW_SQL: ${SHOW_SQL}
+      FORMAT_SQL: ${FORMAT_SQL}
+# Environment variables injected into the app container at runtime. These are read by Spring Boot at startup and substituted into the ${VAR:default} placeholders in application.properties. DB_HOST: postgres is hardcoded here (not from .env) because it's not really configurable — it must match the postgres service name above, it's structural, not a secret or environment-specific value.
+    ports:
+      - "8080:8080"
+# Publishes port 8080 from inside the container to port 8080 on your host machine, in the form "host:container". This is what actually lets you hit localhost:8080 from your browser — EXPOSE in the Dockerfile alone doesn't do this.
+
+volumes:
+  pgdata:
+# Declares pgdata as a named volume compose should manage. Without this top-level declaration, Docker still creates it implicitly on first use, but declaring it explicitly is clearer and lets you configure driver options later if needed.
